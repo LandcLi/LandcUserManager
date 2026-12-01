@@ -36,6 +36,18 @@ type UserDao interface {
 	// Update updates a user
 	Update(ctx context.Context, user *model.User) (*model.User, error)
 
+	// MarkDeactivated 把账号写成注销态（Status=2 + 凭据与 PII 清空）。
+	//
+	// 为什么要单独一个方法，而不是复用 Update：`Update` 走 gorm 的
+	// `Updates(struct)`，**零值字段会被跳过** —— 于是 `email=""`、`nickname=""`
+	// 这类「清空」静默不生效，看起来注销成功，实际上 PII 一个字段都没删。
+	// 这里用 map 形式显式写每一列，允许写零值。
+	//
+	// 另外它必须按**旧标识符**清缓存：调用方此时手里的 user 已经被改过，
+	// `ClearUserCache(user)` 只能删掉新键，`user:email:旧邮箱` 这类键会带着
+	// 注销前的对象在缓存里活到过期 —— 那就是「注销之后还能用旧邮箱登录」。
+	MarkDeactivated(ctx context.Context, user *model.User, oldUsername, oldEmail, oldPhone string) error
+
 	// Delete deletes a user
 	Delete(ctx context.Context, id uint) error
 

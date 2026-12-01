@@ -225,13 +225,58 @@ func (r *userImpl) Delete(ctx context.Context, id uint) error {
 	return framedb.GetDBFrom(ctx).Delete(&model.User{}, id).Error
 }
 
+// MarkDeactivated 把账号写成注销态，并**按旧标识符**清缓存。
+//
+// 两个坑都在这里一次性挡住：
+//  1. 不能走 `Updates(struct)` —— 零值被跳过，`email=""` 这种清空会静默不生效。
+//     用 map 形式显式写每一列。
+//  2. 不能走 `ClearUserCache(user)` —— 调用方传进来的 user 已经被改写，
+//     按它算出来的键是**新**键；旧键（`user:email:旧邮箱`、`user:username:旧名`）
+//     会带着注销前的对象在缓存里活到过期，那就是「注销之后还能用旧邮箱登录」。
+func (r *userImpl) MarkDeactivated(
+	ctx context.Context, user *model.User, oldUsername, oldEmail, oldPhone string,
+) error {
+	fields := map[string]any{
+		"username": user.Username,
+		"password": user.Password,
+		"email":    "",
+		"phone":    "",
+		"nickname": "",
+		"avatar":   "",
+		"status":   user.Status,
+	}
+	if err := framedb.GetDBFrom(ctx).Model(&model.User{}).
+		Where("id = ?", user.ID).Updates(fields).Error; err != nil {
+		return err
+	}
+
+	c := r.cache(ctx)
+	if c == nil {
+		return nil
+	}
+	keys := []string{
+		fmt.Sprintf("user:id:%d", user.ID),
+		fmt.Sprintf("user:username:%s", user.Username), // 新键，可能已被 MarkDeactivated 之前的读操作写入
+	}
+	for _, old := range []string{oldUsername, oldEmail, oldPhone} {
+		if old == "" {
+			continue
+		}
+		keys = append(keys,
+			"user:username:"+old,
+			"user:email:"+old,
+			"user:phone:"+old,
+		)
+	}
+	return c.Delete(ctx, keys...)
+}
+
 // ClearUserCache 清除用户缓存
 func (r *userImpl) ClearUserCache(ctx context.Context, user *model.User) error {
 	c := r.cache(ctx)
 	if c == nil {
 		return nil
 	}
-
 	keys := []string{fmt.Sprintf("user:id:%d", user.ID)}
 	if user.Username != "" {
 		keys = append(keys, fmt.Sprintf("user:username:%s", user.Username))

@@ -34,6 +34,10 @@ type UserService interface {
 
 	// SendResetPasswordCode sends reset password verification code
 	SendResetPasswordCode(ctx context.Context, email string) error
+
+	// Deactivate 注销账号：验密码 → 状态置 2 → 凭据与 PII 清空 → 标识符让出。
+	// 不做硬删除：登录历史里有 user_id 外键，删行会让取证链断掉。
+	Deactivate(ctx context.Context, userID uint, password string) error
 }
 
 func RegisterUserService(impl UserService) {

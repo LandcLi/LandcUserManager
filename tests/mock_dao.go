@@ -143,6 +143,35 @@ func (m *MockUserDao) Update(ctx context.Context, user *model.User) (*model.User
 	return user, nil
 }
 
+func (m *MockUserDao) MarkDeactivated(
+	ctx context.Context, user *model.User, oldUsername, oldEmail, oldPhone string,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[user.ID]; !ok {
+		return errors.New("not found")
+	}
+	// 按**旧**标识符摘索引 —— 与真实实现一致：此时 user 里的标识符已经是新的。
+	for _, old := range []string{oldUsername, oldEmail, oldPhone} {
+		if old == "" {
+			continue
+		}
+		delete(m.byUN, old)
+		delete(m.byEM, old)
+		delete(m.byPH, old)
+	}
+	user.Email = ""
+	user.Phone = ""
+	user.Nickname = ""
+	user.Avatar = ""
+	user.UpdatedAt = time.Now()
+	m.users[user.ID] = user
+	if user.Username != "" {
+		m.byUN[user.Username] = user
+	}
+	return nil
+}
+
 func (m *MockUserDao) Delete(ctx context.Context, id uint) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

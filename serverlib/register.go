@@ -70,6 +70,19 @@ func Install() error {
 			return fmt.Errorf("serverlib: init third-party adapters: %w", err)
 		}
 	}
+
+	// 邮件客户端。
+	//
+	// 2026-12-01 之前这里什么都没有：`InitMailClientByConfig` 有定义、**没有任何
+	// 调用点**，于是 `email:` 配得再对，发验证码一律返回「mail client not initialized」。
+	// 也就是说「忘记密码」这条路在线上从来没有打通过 —— 而这个缺口在单测里看不见
+	// （单测用 MockCommonService），只有端到端走一次真实邮件才会暴露。
+	//
+	// 只在真的配了 smtp_host 时初始化：没配 = 「这个渠道没开」，配错了则会在发送时
+	// 报具体的 SMTP 错误，不会退化成「配置被静默忽略」。
+	if cfg != nil && cfg.Email.Config != nil && cfg.Email.SMTPHost != "" {
+		outboundclient.InitMailClientByConfig(cfg.Email.Config)
+	}
 	return nil
 }
 

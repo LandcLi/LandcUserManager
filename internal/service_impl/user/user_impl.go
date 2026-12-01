@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -614,4 +615,65 @@ func (s *userServiceImpl) detectDifferentLocation(ctx context.Context, userID ui
 		return false
 	}
 	return history.IP != ip
+}
+
+// Deactivate 注销账号（自我删除）。
+//
+// 语义是「本人自愿且不可逆地放弃这个账号」，四条都不是可有可无的：
+//
+//  1. **要密码**。注销不可逆，一张被别人拿到的令牌不该足以毁掉账号；
+//     也不要验证码 —— 那要依赖 SMTP/短信，通道一坏就没人能注销自己。
+//  2. **Status = 2**，不是删行。登录历史、可信设备都以 user_id 关联，硬删会让
+//     取证链断掉（「谁在什么时候登录过」恰恰是注销之后最需要查的东西）。
+//     2 而不是 0：0 是「被管理员禁用」，两者后续处理不同，别混成一个值。
+//  3. **凭据彻底失效**。密码换成一段随机强口令的 bcrypt —— 不是删掉密码字段，
+//     空密码在 bcrypt 比较里是「格式错误」，行为和「不可登录」只是碰巧一样。
+//  4. **让出标识符**。邮箱/手机/昵称/头像清空，用户名改成 deleted_<id>_<随机>。
+//     不清用户名的话，本人（或任何人）重新注册同名会撞 UNIQUE ——
+//     「注销」就变成了「这个用户名永久归你」。
+//
+// 已知边界：已签发的 JWT 是无状态令牌，在这里无法吊销，过期前仍然可用。
+// 需要立即失效的话得在 Auth 中间件里按 Status 回查，代价是每次请求一次读；
+// 这条没做，记在 03-now 的洞表里。
+func (s *userServiceImpl) Deactivate(ctx context.Context, userID uint, password string) error {
+	if userID == 0 {
+		return lumerrors.ErrUserNotFound
+	}
+	user, err := dao.GetUserDao().FindByID(ctx, userID)
+	if err != nil || user == nil {
+		return lumerrors.ErrUserNotFound
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
+		return lumerrors.ErrOldPasswordWrong
+	}
+
+	// 先记下原标识符：清空之后就没法再按它们解锁、也没法按它们清缓存了。
+	oldUsername, oldEmail, oldPhone := user.Username, user.Email, user.Phone
+
+	unusable, err := bcrypt.GenerateFromPassword(
+		[]byte(generate.MustGenerateStrongPassword(32)), bcryptCost())
+	if err != nil {
+		return lumerrors.ErrPasswordHashFailed
+	}
+
+	suffix := generate.UUID()
+	if len(suffix) > 8 {
+		suffix = suffix[:8]
+	}
+	user.Username = fmt.Sprintf("deleted_%d_%s", user.ID, suffix)
+	user.Password = string(unusable)
+	user.Email = ""
+	user.Phone = ""
+	user.Nickname = ""
+	user.Avatar = ""
+	user.Status = 2
+
+	// 走 MarkDeactivated 而不是 Update：Update 是 `Updates(struct)`，零值被跳过，
+	// 上面那几行清空会静默不生效（第一版就是这样，测试里 nickname 还在）。
+	if err := dao.GetUserDao().MarkDeactivated(ctx, user, oldUsername, oldEmail, oldPhone); err != nil {
+		return lumerrors.ErrUpdatePasswordFail
+	}
+	loginguard.Unlock(ctx, oldUsername, oldEmail, oldPhone)
+	logger.Infof(ctx, "账号已注销 user=%d", user.ID)
+	return nil
 }

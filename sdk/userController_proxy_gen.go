@@ -54,3 +54,9 @@ func (p *userControllerProxy) ChangePassword(ctx context.Context, req *v1.Change
 func (p *userControllerProxy) ResetPassword(ctx context.Context, req *v1.ResetPasswordRequest) (*v1.ResetPasswordResponse, error) {
 	return di.Call[v1.ResetPasswordResponse](p.client, ctx, "ResetPassword", req)
 }
+
+// Deactivate 由 hand-edit 补上：本文件是 `landc gen proxy` 生成的，新增接口方法后
+// 需要重新生成；在重新生成之前手写这一行，保持「代理与接口同形」这条约束。
+func (p *userControllerProxy) Deactivate(ctx context.Context, req *v1.DeactivateRequest) (*v1.DeactivateResponse, error) {
+	return di.Call[v1.DeactivateResponse](p.client, ctx, "Deactivate", req)
+}

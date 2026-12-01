@@ -121,3 +121,12 @@ func (uc *userController) ResetPassword(ctx context.Context, req *v1.ResetPasswo
 		Success: true,
 	}, nil
 }
+
+// Deactivate 注销账号。UserID 只从中间件注入的 claims 取 —— 允许请求体指定
+// userId 的话，任何人拿自己的令牌就能删别人的号。
+func (uc *userController) Deactivate(ctx context.Context, req *v1.DeactivateRequest) (*v1.DeactivateResponse, error) {
+	if err := service.GetUserService().Deactivate(ctx, currentUserID(ctx), req.Password); err != nil {
+		return nil, err
+	}
+	return &v1.DeactivateResponse{Success: true}, nil
+}

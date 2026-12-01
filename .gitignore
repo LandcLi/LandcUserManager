@@ -59,3 +59,7 @@ dist/
 # Backup files
 *.bak
 *.backup
+
+# e2e 脚本的构建产物（tooling/e2e-account.sh 生成）
+/lum-e2e
+/lum-e2e.exe

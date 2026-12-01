@@ -18,6 +18,8 @@ type UserController interface {
 	UpdateUserInfo(ctx context.Context, req *v1.UpdateUserInfoRequest) (*v1.UpdateUserInfoResponse, error)
 	ChangePassword(ctx context.Context, req *v1.ChangePasswordRequest) (*v1.ChangePasswordResponse, error)
 	ResetPassword(ctx context.Context, req *v1.ResetPasswordRequest) (*v1.ResetPasswordResponse, error)
+	// Deactivate 注销账号（自我删除）。不可逆：凭据失效、标识符让出、PII 清空。
+	Deactivate(ctx context.Context, req *v1.DeactivateRequest) (*v1.DeactivateResponse, error)
 }
 
 // UserGateway is the service gateway for user management.
