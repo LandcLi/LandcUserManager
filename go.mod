@@ -2,7 +2,7 @@ module github.com/LandcLi/LandcUserManager
 
 go 1.26.0
 
-toolchain go1.26.5
+toolchain go1.26.11
 
 require (
 	github.com/LandcLi/landc-go/api v0.5.1
