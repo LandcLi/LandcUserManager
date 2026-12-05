@@ -146,6 +146,31 @@ login_security:
 service_auth:
   key: ""
 
+# 账号凭据撤销钩子（可选）—— 注销/改密时把这个人名下的票据一次性作废。
+#
+# 票据（LandcNote 的 agent 读写凭据）是自包含 ed25519 凭据：数据平面本地验签、
+# 只查撤销表，**不问主体还在不在**。所以账号侧的注销/改密碰不到已经发出去的票，
+# 不接这个钩子就会出现「注销了，旧票还能读」。
+#
+# 配了之后：注销 / 改密 / 重置密码会先调该端点（POST /api/ticket/revoke-account，
+# 带 X-Service-Key）。**调用失败则整个操作失败**（fail-closed）——
+# 返回成功等于承诺了一件没做的事。
+#
+# targets 留空 = 不启用（保持旧行为）。配了 targets 却没配 service_key 会直接报错，
+# 不会静默跳过。**任一目标失败，整个注销/改密就失败**（fail-closed，可重试）。
+# service_key 必须与各目标的入站密钥一致（LS 的 service_auth.key、LP 的 other.service_auth.key）。
+#
+# credential_revocation:
+#   service_key: "replace-with-shared-service-key"
+#   timeout_seconds: 5
+#   targets:
+#     # SSO 令牌（改密踢下线）：POST /auth/revoke-user-tokens
+#     - name: "sso-tokens"
+#       url: "http://127.0.0.1:8080/auth/revoke-user-tokens"
+#     # 票据（注销/改密后 agent 的票全停）：POST /api/ticket/revoke-account
+#     - name: "note-tickets"
+#       url: "http://127.0.0.1:8082/api/ticket/revoke-account"
+
 # 第三方登录配置
 third_party:
   wechat:

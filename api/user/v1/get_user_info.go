@@ -32,4 +32,13 @@ type GetUserInfoResponse struct {
 	Status    int       `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// PasswordChangedAt 是最近一次改密时刻（零值＝从未改过）。
+	//
+	// SSO 用它判定「这枚令牌是不是比密码还旧」：令牌的 iat 早于它即拒绝。
+	// 这是 D053 那条「改密要踢下线」的实现依据 —— 令牌是无状态快照，
+	// 只有拿账号侧的时间戳才比得出来。
+	//
+	// 这个字段只应在服务间调用里被读（它是安全元数据，不是个人资料）。
+	PasswordChangedAt time.Time `json:"password_changed_at"`
 }

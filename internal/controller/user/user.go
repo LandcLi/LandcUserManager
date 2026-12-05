@@ -81,6 +81,9 @@ func (uc *userController) GetUserInfo(ctx context.Context, req *v1.GetUserInfoRe
 		Status:    user.Status,
 		CreatedAt: user.CreatedAt,
 		UpdatedAt: user.UpdatedAt,
+		// 改密时间戳要透出去：SSO 靠它判定「令牌比密码旧」（D053）。
+		// 漏传这个字段的表现是「改密后旧令牌照样能用」，且不会有任何报错。
+		PasswordChangedAt: user.PasswordChangedAt,
 	}, nil
 }
 

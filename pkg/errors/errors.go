@@ -36,6 +36,18 @@ var (
 	ErrUpdatePasswordFail  = core.NewError(core.ErrorCodeDatabaseError, "update password failed")
 	ErrResetPasswordFail   = core.NewError(core.ErrorCodeDatabaseError, "reset password failed")
 	ErrRegisterTokenFailed = core.NewError(core.ErrorCodeInternalServerError, "register token generation failed")
+
+	// ErrCredentialRevokeFailed 表示「账号侧的凭据撤销钩子」失败了。
+	//
+	// 场景：配了 other.credential_revocation 之后，注销/改密必须先让
+	// 票据服务把这个人名下的票全部作废，否则会出现「注销成功、旧票还能读」。
+	// 那个钩子失败时**整个操作失败**（fail-closed）：返回成功等于骗用户，
+	// 而语义上「注销」就包含「以我为凭据的东西全停」。
+	//
+	// 用 503 而不是 500：钩子不可达是「等一下再试可能就好了」，
+	// 与「代码有 bug」不是一回事。
+	ErrCredentialRevokeFailed = core.NewError(core.ErrorCodeServiceUnavailable,
+		"credential revocation failed (ticket service unreachable); account was NOT changed, please retry")
 )
 
 // ---- 登录安全错误 ----

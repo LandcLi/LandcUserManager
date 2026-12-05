@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/subtle"
 	"strings"
+	"time"
 
 	frameauth "github.com/LandcLi/landc-go/frame/pkg/auth"
 	"github.com/LandcLi/landc-go/frame/pkg/response"
 	"github.com/gin-gonic/gin"
 
+	"github.com/LandcLi/LandcUserManager/dao"
 	"github.com/LandcLi/LandcUserManager/utility/config"
 )
 
@@ -49,6 +51,27 @@ var publicPaths = map[string]bool{
 
 // ServiceKeyHeader 服务间调用凭证的请求头名。
 const ServiceKeyHeader = "X-Service-Key"
+
+// accountStatusActive 与 model.User.Status 同一套取值：1=活跃。
+// 只把 1 当可用是刻意的 —— 将来新增状态（3=冻结）时默认落到拒绝那一边，
+// 而不是因为「没在这个判断里」被静默放行。
+const accountStatusActive = 1
+
+// tokenIssuedBefore 判断「这枚令牌是不是比密码还旧」。
+//
+// 判定依据是 iat 与 password_changed_at 的比较，两边都截断到秒：
+// JWT 的 iat 只有秒精度，而改密时刻带纳秒。不截断会出现「改密后同一秒内
+// 重新登录拿到的新令牌也被判成旧令牌」—— 症状是「改完密码就登不进去了（有时）」，
+// 这是最难复现、也最难归因的一类 bug。
+//
+// 同一秒内签发的令牌会通过（窗口 ≤ 1 秒）。这是精度限制换来的，
+// 不是语义放水：真正的攻击面是「改密前几分钟/几小时签发的令牌」。
+func tokenIssuedBefore(passwordChangedAt, issuedAt time.Time) bool {
+	if passwordChangedAt.IsZero() || issuedAt.IsZero() {
+		return false
+	}
+	return issuedAt.Truncate(time.Second).Before(passwordChangedAt.Truncate(time.Second))
+}
 
 // isServiceCall 判断请求是否来自可信的内部服务。
 //
@@ -114,6 +137,38 @@ func Auth() gin.HandlerFunc {
 
 		// 注入 request context（createHandler 传 c.Request.Context() 给 controller）
 		reqCtx := c.Request.Context()
+
+		// 账号状态与改密时间戳的实时回查（D053）。
+		//
+		// 为什么必须回查：JWT 是**签发那一刻的快照**，签名有效不代表仍然可用。
+		// 此前这里只验签名与过期，于是：
+		//   - 注销（Status=2）/ 被禁用（Status=0）之后，旧令牌能一直用到过期；
+		//   - 改密之后，旧令牌同样照旧 —— 「改密把别人踢下线」这个默认预期落空。
+		// 实测过（archive/account-loop-2026-12-05）：改密后 introspect 仍是 active。
+		//
+		// 代价是每条鉴权一次主键查询。本服务就是账号库本身、且 FindByID 走缓存，
+		// 这个代价可以接受；换成「缓存里放 N 分钟」则会把「立刻失效」变成
+		// 「最多 N 分钟后失效」—— 而用户最不能接受的就是「我明明注销了，它还能用」。
+		//
+		// 失败关闭：查不到（DB 错/用户不存在）一律拒绝。放行一个「可能已注销」
+		// 的账号，等于把安全性交给可用性。
+		user, lookupErr := dao.GetUserDao().FindByID(reqCtx, claims.UserID)
+		if lookupErr != nil || user == nil {
+			response.Unauthorized(c, "account not found or unavailable")
+			c.Abort()
+			return
+		}
+		if user.Status != accountStatusActive {
+			response.Unauthorized(c, "account is disabled or deactivated")
+			c.Abort()
+			return
+		}
+		if claims.IssuedAt != nil && tokenIssuedBefore(user.PasswordChangedAt, claims.IssuedAt.Time) {
+			response.Unauthorized(c, "password changed, please sign in again")
+			c.Abort()
+			return
+		}
+
 		reqCtx = context.WithValue(reqCtx, userIDKey, claims.UserID)
 		reqCtx = context.WithValue(reqCtx, usernameKey, claims.Username)
 		reqCtx = context.WithValue(reqCtx, scopeKey, claims.Scope)

@@ -143,6 +143,26 @@ func (m *MockUserDao) Update(ctx context.Context, user *model.User) (*model.User
 	return user, nil
 }
 
+// MarkPasswordChanged 与真实实现同语义：只改密码与改密时刻，不碰其它字段。
+//
+// 刻意不写成 `Update`：真实实现用的是 map 形式（零值也能写），
+// mock 如果走 Update，就会「看起来一样但行为不同」—— 比如第一次改密时
+// 时间戳本该从零变成 T，而 Update 的零值跳过语义会让它保持零。
+func (m *MockUserDao) MarkPasswordChanged(
+	ctx context.Context, userID uint, hashedPassword string, changedAt time.Time,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.users[userID]
+	if !ok {
+		return errors.New("not found")
+	}
+	existing.Password = hashedPassword
+	existing.PasswordChangedAt = changedAt
+	existing.UpdatedAt = time.Now()
+	return nil
+}
+
 func (m *MockUserDao) MarkDeactivated(
 	ctx context.Context, user *model.User, oldUsername, oldEmail, oldPhone string,
 ) error {

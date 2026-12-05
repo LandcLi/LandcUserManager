@@ -271,6 +271,58 @@ func (r *userImpl) MarkDeactivated(
 	return c.Delete(ctx, keys...)
 }
 
+// MarkPasswordChanged 改写密码哈希 + 改密时刻，并清掉按 ID 的缓存。
+//
+// 三个必须同时做到的点，缺一个就变成间歇性 bug：
+//  1. 两列一起写（map 显式）：只写 password 的话，中间件那边的「令牌是否比
+//     密码旧」永远比不出来；
+//  2. 清 `user:id:<id>`：Auth 中间件每请求按缓存读用户，不清就是「最多
+//     user_cache_expire 秒后才踢得掉」；
+//  3. 不碰按邮箱/用户名/手机号的键：那些键里不含 password_changed_at 之外的
+//     敏感信息（密码本身 json:"-" 不进缓存），但**含这个字段** ——
+//     所以也要清，只是不必重建。删除全部键最省心，代价是下一次读回源一次库。
+func (r *userImpl) MarkPasswordChanged(
+	ctx context.Context, userID uint, hashedPassword string, changedAt time.Time,
+) error {
+	fields := map[string]any{
+		"password":            hashedPassword,
+		"password_changed_at": changedAt,
+	}
+	if err := framedb.GetDBFrom(ctx).Model(&model.User{}).
+		Where("id = ?", userID).Updates(fields).Error; err != nil {
+		return err
+	}
+	return r.clearUserCacheByID(ctx, userID)
+}
+
+// clearUserCacheByID 按 ID 清掉该用户所有缓存键。
+//
+// 旧的 ClearUserCache 需要一个完整的 user 对象才能算出键；改密路径手上只有
+// ID（密码刚被改写，旧对象已经过期），所以这里按 ID 先查一次标识符再删。
+// 查不到就不清 —— 那说明用户不存在，调用方随后会拿到错误。
+func (r *userImpl) clearUserCacheByID(ctx context.Context, userID uint) error {
+	c := r.cache(ctx)
+	if c == nil {
+		return nil
+	}
+	keys := []string{fmt.Sprintf("user:id:%d", userID)}
+
+	var u model.User
+	if err := framedb.GetDBFrom(ctx).Select("username", "email", "phone").
+		First(&u, userID).Error; err == nil {
+		if u.Username != "" {
+			keys = append(keys, "user:username:"+u.Username)
+		}
+		if u.Email != "" {
+			keys = append(keys, "user:email:"+u.Email)
+		}
+		if u.Phone != "" {
+			keys = append(keys, "user:phone:"+u.Phone)
+		}
+	}
+	return c.Delete(ctx, keys...)
+}
+
 // ClearUserCache 清除用户缓存
 func (r *userImpl) ClearUserCache(ctx context.Context, user *model.User) error {
 	c := r.cache(ctx)

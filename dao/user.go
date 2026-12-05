@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"time"
 
 	"github.com/LandcLi/LandcUserManager/model"
 	"github.com/LandcLi/landc-go/frame/pkg/di"
@@ -35,6 +36,18 @@ type UserDao interface {
 
 	// Update updates a user
 	Update(ctx context.Context, user *model.User) (*model.User, error)
+
+	// MarkPasswordChanged 改写密码哈希并记录改密时刻。
+	//
+	// 与 MarkDeactivated 同一类做法，理由也相同：`Update` 是 `Updates(struct)`，
+	// 而 `password_changed_at` 是零值合法字段（第一次改密时旧值是零）——
+	// 走 struct 形式会「看起来改了密码，但时间戳没写」，结果是旧令牌照样有效，
+	// 而且所有测试都绿。用 map 显式写两列。
+	//
+	// 写完必须清 `user:id:<id>` 缓存：Auth 中间件每次请求都按缓存读这个用户，
+	// 不清的话改密后最多 `user_cache_expire` 秒内旧令牌仍然放行 ——
+	// 表现成「改密有时候能踢下线、有时候不能」，最难查的那种间歇性。
+	MarkPasswordChanged(ctx context.Context, userID uint, hashedPassword string, changedAt time.Time) error
 
 	// MarkDeactivated 把账号写成注销态（Status=2 + 凭据与 PII 清空）。
 	//

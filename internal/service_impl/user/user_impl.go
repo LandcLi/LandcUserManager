@@ -18,6 +18,7 @@ import (
 	"github.com/LandcLi/LandcUserManager/model"
 	lumerrors "github.com/LandcLi/LandcUserManager/pkg/errors"
 	"github.com/LandcLi/LandcUserManager/service"
+	"github.com/LandcLi/LandcUserManager/utility/client"
 	"github.com/LandcLi/LandcUserManager/utility/config"
 	"github.com/LandcLi/LandcUserManager/utility/crypto"
 	"github.com/LandcLi/LandcUserManager/utility/logger"
@@ -493,14 +494,31 @@ func (s *userServiceImpl) ChangePassword(ctx context.Context, userID uint, oldPa
 		return lumerrors.ErrOldPasswordWrong
 	}
 
+	// 3. 级联撤票（可选、fail-closed）。
+	//
+	// 顺序是刻意的：**先撤票、再改密码**。反过来一旦改密成功而撤票失败，
+	// 调用方只能看到 500，密码其实已经变了 —— 用户按提示「重试」会用自己的
+	// 新密码当旧密码，卡死在一个自相矛盾的状态里。
+	//
+	// 现在这个顺序的最坏情况是「票撤了、密码没改成」：用户重登一次即可，
+	// 而票本来就该在那之前作废（改密＝原凭据作废）。
+	if err := revokeCredentials(ctx, user.ID, "password-changed"); err != nil {
+		logger.Errorf(ctx, "改密前级联撤票失败 user=%d: %v", user.ID, err)
+		return lumerrors.ErrCredentialRevokeFailed
+	}
+
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost())
 	if err != nil {
 		return lumerrors.ErrPasswordHashFailed
 	}
 
-	user.Password = string(hashedPassword)
-	_, err = dao.GetUserDao().Update(ctx, user)
-	if err != nil {
+	// 4. 写密码 + 改密时刻（同一列集合里写，别分成两次 Update）。
+	//
+	// 这个时刻是「改密踢下线」的**唯一依据**：Auth 中间件与 SSO 都比
+	// 「令牌签发时间 vs 它」。截断到秒是必须的 —— JWT 的 iat 只有秒精度，
+	// 不截断会让「改密后同一秒内重新登录」拿到的新令牌也被判成旧令牌，
+	// 表现为「改完密码就再也登不进去（有时）」，是最难查的那种间歇。
+	if err := dao.GetUserDao().MarkPasswordChanged(ctx, user.ID, string(hashedPassword), time.Now().UTC().Truncate(time.Second)); err != nil {
 		return lumerrors.ErrUpdatePasswordFail
 	}
 
@@ -508,6 +526,18 @@ func (s *userServiceImpl) ChangePassword(ctx context.Context, userID uint, oldPa
 	// 否则「被锁 + 改密」之后仍要干等一段时间才能登录。
 	loginguard.Unlock(ctx, user.Username, user.Email, user.Phone)
 	return nil
+}
+
+// revokeCredentials 调可选的凭据撤销钩子（注销/改密时级联撤票，D053）。
+//
+// 未配置 = 不启用，返回 nil（保持旧行为，不阻断流程）。
+// 配了但失败 = 返回 error，调用方必须中止操作（fail-closed）。
+func revokeCredentials(ctx context.Context, userID uint, reason string) error {
+	cfg := config.TryGetConfig()
+	if cfg == nil {
+		return nil
+	}
+	return client.RevokeUserCredentials(ctx, cfg.CredentialRevocation, userID, reason)
 }
 
 func (s *userServiceImpl) Register(ctx context.Context, req *v1.RegisterRequest) (res *v1.RegisterResponse, err error) {
@@ -565,14 +595,21 @@ func (s *userServiceImpl) ResetPassword(ctx context.Context, email string, verif
 		return lumerrors.ErrUserNotFound
 	}
 
+	// 级联撤票（与改密同一条纪律：先撤票、后改口令，失败即中止）。
+	//
+	// 「重置密码」是最典型的「密码可能已经泄露」场景 —— 走到这里的人往往
+	// 正是因为别人进了他的账号。此时旧票不撤，等于把攻击者留在了数据平面。
+	if err := revokeCredentials(ctx, user.ID, "password-reset"); err != nil {
+		logger.Errorf(ctx, "重置密码前级联撤票失败 user=%d: %v", user.ID, err)
+		return lumerrors.ErrCredentialRevokeFailed
+	}
+
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost())
 	if err != nil {
 		return lumerrors.ErrPasswordHashFailed
 	}
 
-	user.Password = string(hashedPassword)
-	_, err = dao.GetUserDao().Update(ctx, user)
-	if err != nil {
+	if err := dao.GetUserDao().MarkPasswordChanged(ctx, user.ID, string(hashedPassword), time.Now().UTC().Truncate(time.Second)); err != nil {
 		return lumerrors.ErrResetPasswordFail
 	}
 
@@ -623,16 +660,25 @@ func (s *userServiceImpl) detectDifferentLocation(ctx context.Context, userID ui
 //
 //  1. **要密码**。注销不可逆，一张被别人拿到的令牌不该足以毁掉账号；
 //     也不要验证码 —— 那要依赖 SMTP/短信，通道一坏就没人能注销自己。
+//
 //  2. **Status = 2**，不是删行。登录历史、可信设备都以 user_id 关联，硬删会让
 //     取证链断掉（「谁在什么时候登录过」恰恰是注销之后最需要查的东西）。
 //     2 而不是 0：0 是「被管理员禁用」，两者后续处理不同，别混成一个值。
+//
 //  3. **凭据彻底失效**。密码换成一段随机强口令的 bcrypt —— 不是删掉密码字段，
 //     空密码在 bcrypt 比较里是「格式错误」，行为和「不可登录」只是碰巧一样。
+//
 //  4. **让出标识符**。邮箱/手机/昵称/头像清空，用户名改成 deleted_<id>_<随机>。
 //     不清用户名的话，本人（或任何人）重新注册同名会撞 UNIQUE ——
 //     「注销」就变成了「这个用户名永久归你」。
 //
-// 已知边界：已签发的 JWT 是无状态令牌，在这里无法吊销，过期前仍然可用。
+//  5. **级联撤票**（2026-12-05 起，D053）。见函数内的说明：票是离线凭据，
+//     不撤就会在注销后继续可读。
+//
+// 已签发的 JWT 是无状态令牌，pair 本身在此无法吊销；但 Auth 中间件会
+// 按 Status 回查（注销后一律拒绝），所以它们从下一次请求起就不可用了。
+// 2026-12-05 之前这里写的是「过期前仍然可用」—— 那句话是当时的实情，
+// 现在随着中间件回查一起失效了。
 // 需要立即失效的话得在 Auth 中间件里按 Status 回查，代价是每次请求一次读；
 // 这条没做，记在 03-now 的洞表里。
 func (s *userServiceImpl) Deactivate(ctx context.Context, userID uint, password string) error {
@@ -649,6 +695,19 @@ func (s *userServiceImpl) Deactivate(ctx context.Context, userID uint, password 
 
 	// 先记下原标识符：清空之后就没法再按它们解锁、也没法按它们清缓存了。
 	oldUsername, oldEmail, oldPhone := user.Username, user.Email, user.Phone
+
+	// 级联撤票（D053）。为什么必须在这里、且必须 fail-closed：
+	//
+	// 票是离线验签的自包含凭据，数据平面只查撤销表、不问主体在不在。
+	// 所以「注销」如果不撤票，注销就是句半真半假的话 —— 实测过：注销后
+	// 旧票仍能读到数据。返回 success 给用户等于承诺了一件没做的事。
+	//
+	// 顺序同样是先撤票、后改本地状态：撤票成功而本地失败，最坏是多登出一次；
+	// 本地成功而撤票失败，就是「注销了但还能读」。
+	if err := revokeCredentials(ctx, user.ID, "account-deactivated"); err != nil {
+		logger.Errorf(ctx, "注销前级联撤票失败 user=%d: %v", user.ID, err)
+		return lumerrors.ErrCredentialRevokeFailed
+	}
 
 	unusable, err := bcrypt.GenerateFromPassword(
 		[]byte(generate.MustGenerateStrongPassword(32)), bcryptCost())

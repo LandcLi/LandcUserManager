@@ -30,6 +30,8 @@ type Config struct {
 	LoginSecurity LoginSecurityConfig
 	ServiceAuth   ServiceAuthConfig
 	ThirdParty    ThirdPartyGlobalConfig
+	// CredentialRevocation 是注销/改密时级联撤销票的出口（可选，D053）。
+	CredentialRevocation client.CredentialRevocationConfig
 }
 
 // ServiceAuthConfig 服务间调用的内部凭证。
@@ -247,6 +249,7 @@ func extractLUMConfig(fc *frameconfig.Config) *Config {
 	_ = fc.UnmarshalOther("rate_limit", &cfg.RateLimit)
 	_ = fc.UnmarshalOther("login_security", &cfg.LoginSecurity)
 	_ = fc.UnmarshalOther("service_auth", &cfg.ServiceAuth)
+	_ = fc.UnmarshalOther("credential_revocation", &cfg.CredentialRevocation)
 	_ = fc.UnmarshalOther("third_party", &cfg.ThirdParty)
 
 	// 历史遗留：password.bcrypt_cost 以前根本没被读取，代码里写死 DefaultCost，
