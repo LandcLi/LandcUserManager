@@ -42,6 +42,19 @@ jobs:
             exit 1
           fi
 
+      # 要读 landc-go 的错误码常量，依赖需先落到模块缓存；没有它脚本会打印 [WARN]
+      # 并**跳过错误码比对** —— 跳过不是通过，所以显式下载。
+      - name: Download dependencies
+        run: go mod download
+
+      # README/docs 里的端点、方法、错误码、字段名必须与代码一致，反向也要一致
+      # （注册了却没写进文档的端点同样判红）。
+      # 2026-12-05 首次挂上就抓出：README 接口表漏了 /api/user/deactivate；
+      # 锁定码 60429 只在散文里提过、没进错误码表，且它是
+      # `core.ErrorCodeCustomMin + 429` 推导出来的、搜字面量找不到。
+      - name: Doc contract
+        run: python3 tooling/check-doc-contract.py
+
   test:
     name: Test (CGO off)
     runs-on: ubuntu-latest
